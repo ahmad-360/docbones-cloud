@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "docbones"
+version = "0.1.0"
+description = "The engine is the skeleton. Your app is the costume."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pymupdf",
+    "pytesseract",
+    "Pillow",
+    "python-docx",
+    "pandas",
+    "openpyxl",
+    "sentence-transformers",
+    "chromadb",
+    "boto3",
+    "ollama",
+    "fastapi",
+    "uvicorn[standard]",
+    "fastmcp",
+    "gradio",
+    "pydantic>=2.0",
+    "pyyaml",
+    "python-dotenv",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-mock",
+    "hypothesis",
+    "httpx",
+    "ruff>=0.17.6",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-mock",
+    "hypothesis",
+    "httpx",
+    "ruff>=0.17.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["core", "api", "apps"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "N"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["core", "api"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: end-to-end tests requiring real infrastructure (Ollama, embedder)",
+]

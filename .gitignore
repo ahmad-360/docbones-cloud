@@ -1,0 +1,12 @@
+# Environment — never commit real secrets
+.env
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Virtual environment
+.venv/
+
+# Chroma vector store data
+.chroma/

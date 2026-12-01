@@ -1,0 +1,13 @@
+name: legal
+display_name: "The Crypt Keeper"
+description: "Analyses legal contracts for key clauses, risks, and missing provisions."
+disclaimer: "Informational only. Not legal advice."
+
+tasks:
+  - id: clauses
+    prompt: prompts/clauses.md
+    output: ClauseList
+    retrieval:
+      k: 20
+      filter: null
+    python_check: check_clause_list
