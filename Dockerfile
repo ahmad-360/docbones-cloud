@@ -45,6 +45,7 @@ COPY core/   ./core/
 COPY api/    ./api/
 COPY apps/   ./apps/
 COPY mcp_server.py ./
+COPY ui_gradio.py ./
 
 # --- runtime configuration ---------------------------------------------------
 # PORT is read by the entrypoint; cloud platforms inject it automatically.

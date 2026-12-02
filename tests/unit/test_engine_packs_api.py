@@ -216,6 +216,16 @@ def api(tmp_path: Path) -> tuple[TestClient, ScriptedBackend]:
     return TestClient(create_app(engine, upload_dir=tmp_path / "uploads")), backend
 
 
+def test_gradio_is_mounted_at_root_and_health_stays_available(api) -> None:
+    client, _ = api
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "text/html" in root.headers["content-type"]
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok"}
+
+
 def upload(client: TestClient, path: Path) -> dict:
     with path.open("rb") as fh:
         return client.post("/documents/upload", files={"file": (path.name, fh)}).json()

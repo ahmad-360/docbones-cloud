@@ -68,6 +68,21 @@ def create_app(engine: Engine | None = None, upload_dir: Path = UPLOAD_DIR) -> F
     _add_document_routes(app, engine, upload_dir)
     register_routes(engine.packs, app, engine)
     _add_error_handlers(app)
+    import gradio as gr
+
+    from ui_gradio import CSS, MAX_FILE_SIZE, build_theme, build_ui, launch_auth
+
+    demo = build_ui(engine)
+    gr.mount_gradio_app(
+        app,
+        demo,
+        path="/",
+        css=CSS,
+        theme=build_theme(),
+        max_file_size=MAX_FILE_SIZE,
+        auth=launch_auth(),
+        auth_message="This DocBones demo is protected. Ask the author for the password.",
+    )
     return app
 
 

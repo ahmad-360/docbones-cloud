@@ -1,7 +1,8 @@
 """Multilingual embeddings via the Gemini Embedding API.
 
-Uses ``models/text-embedding-004`` (768-dimensional) with the ``RETRIEVAL_DOCUMENT``
-task type for indexed passages and ``RETRIEVAL_QUERY`` for search queries.
+Uses ``models/gemini-embedding-001`` (truncated to 768 dimensions via
+``outputDimensionality``) with ``taskType`` for indexed passages and search
+queries.
 
 The heavy ``sentence-transformers`` / ``torch`` stack is gone; this module only needs
 ``httpx`` (already a core dependency).
@@ -21,7 +22,7 @@ GEMINI_EMBED_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models"
     "/{model}:batchEmbedContents"
 )
-DEFAULT_EMBED_MODEL = "text-embedding-004"
+DEFAULT_EMBED_MODEL = "gemini-embedding-001"
 VECTOR_DIM = 768
 _BATCH_SIZE = 100  # Gemini batch embed limit
 _TIMEOUT_S = 60.0
@@ -39,7 +40,12 @@ def _embed_batch(texts: list[str], task_type: str, model: str) -> list[list[floa
     url = GEMINI_EMBED_URL.format(model=model)
     body: dict[str, Any] = {
         "requests": [
-            {"model": f"models/{model}", "content": {"parts": [{"text": t}]}, "taskType": task_type}
+            {
+                "model": f"models/{model}",
+                "content": {"parts": [{"text": t}]},
+                "taskType": task_type,
+                "outputDimensionality": VECTOR_DIM,
+            }
             for t in texts
         ]
     }
@@ -70,7 +76,7 @@ class TextEmbedder:
 
     Args:
         model_name: Override the model (defaults to ``EMBEDDINGS_MODEL`` env var or
-            ``text-embedding-004``).
+            ``gemini-embedding-001``).
     """
 
     VECTOR_DIM: int = VECTOR_DIM
