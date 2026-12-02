@@ -1,172 +1,135 @@
+"""Text cleaner applied to page text before chunking.
+
+Cleaning steps run in a fixed order:
+
+1. Strip headers/footers repeated on 3+ consecutive pages (multi-page only).
+2. Join words split by a soft hyphen or a hard hyphen at a line end.
+3. Normalise horizontal whitespace (spaces, tabs, NBSP, CR) to a single space.
+4. Collapse runs of 2+ newlines to exactly one blank line.
+"""
+
 from __future__ import annotations
 
 import re
 
-from core.models import Page  # noqa: F401  — only for type hints in clean_pages signature
+SOFT_HYPHEN = "­"
+MIN_REPEAT_PAGES = 3
+
+_SOFT_HYPHEN_BREAK = re.compile(SOFT_HYPHEN + r"[ \t]*\r?\n[ \t]*")
+_HARD_HYPHEN_BREAK = re.compile(r"(\w+)-[ \t]*\r?\n[ \t]*(\w+)")
+_HORIZONTAL_WS = re.compile(r"[ \t \r]+")
+_SPACE_AROUND_NEWLINE = re.compile(r" *\n *")
+_MANY_NEWLINES = re.compile(r"\n{2,}")
 
 
 class TextCleaner:
     """Normalise raw page text before chunking.
 
-    Cleaning is applied in this fixed order:
-      1. Header/footer stripping (across consecutive pages — only in clean_pages)
-      2. Soft/hard-hyphen line-break joining
-      3. Whitespace normalisation
-      4. Paragraph boundary preservation
+    Args:
+        compound_words: Known hyphenated compound words (e.g. ``"well-known"``). When a
+            hard-hyphen line break produces one of these, the hyphen is kept. If None,
+            every hard hyphen at a line end is joined.
     """
 
     def __init__(self, compound_words: set[str] | None = None) -> None:
-        """Args:
-        compound_words: Known hyphenated compounds to preserve (e.g. {"well-known"}).
-                        When None, all hard-hyphen line breaks are joined.
-        """
-        self._compound_words: set[str] = compound_words or set()
+        self._compound_words = {w.lower() for w in compound_words or set()}
 
     def clean_pages(self, pages: list[tuple[int, str]]) -> list[tuple[int, str]]:
-        """Clean a sequence of (page_number, text) pairs as a unit.
+        """Clean (page_number, text) pairs together so repeated headers can be detected.
 
-        Header/footer detection compares first/last non-empty lines across consecutive
-        pages. A line is stripped when it appears in the same position on 3 or more
-        consecutive pages (case-sensitive exact match after strip).
+        Args:
+            pages: Pages in document order.
 
-        Returns cleaned pairs in original order.
+        Returns:
+            Cleaned pairs in the same order.
         """
-        # Step 1: detect repeated headers/footers
-        texts = self._strip_repeated_headers_footers(pages)
-        # Steps 2-4 on each individual page text
-        return [(num, self._clean_single(txt)) for num, txt in texts]
+        stripped = self._strip_repeated_headers_footers(pages)
+        return [(number, self.clean(text)) for number, text in stripped]
 
     def clean(self, text: str) -> str:
-        """Clean a single text string (skips header/footer detection).
+        """Clean a single text string (no header/footer detection).
 
-        Returns empty string for empty/whitespace-only input.
+        Args:
+            text: Raw text.
+
+        Returns:
+            Cleaned text, or an empty string for empty/whitespace-only input.
         """
         if not text or not text.strip():
             return ""
-        return self._clean_single(text)
-
-    # ------------------------------------------------------------------
-    # Private helpers — applied in fixed order
-    # ------------------------------------------------------------------
-
-    def _clean_single(self, text: str) -> str:
-        """Apply steps 2-4 to a single string."""
         text = self._join_hyphens(text)
         text = self._normalise_whitespace(text)
-        text = self._preserve_paragraphs(text)
-        return text
+        return self._preserve_paragraphs(text).strip()
 
     def _strip_repeated_headers_footers(
         self, pages: list[tuple[int, str]]
     ) -> list[tuple[int, str]]:
-        """Detect and remove lines that appear in the same position on 3+ consecutive pages.
-
-        A "header" is the first non-empty line; a "footer" is the last non-empty line.
-        Matching is case-sensitive exact string comparison after leading/trailing whitespace trim.
-        Only removes when the same string appears on 3+ consecutive pages.
-        """
-        if len(pages) < 3:
-            return pages
-
-        def first_nonempty(text: str) -> str | None:
-            for line in text.splitlines():
-                if line.strip():
-                    return line.strip()
-            return None
-
-        def last_nonempty(text: str) -> str | None:
-            for line in reversed(text.splitlines()):
-                if line.strip():
-                    return line.strip()
-            return None
-
-        # Identify repeated headers and footers
-        # A header/footer is "repeated" if it appears on 3+ consecutive pages
-        headers_to_strip: set[str] = set()
-        footers_to_strip: set[str] = set()
-
-        # Build sequences of (header, footer) per page
-        page_markers = [(first_nonempty(t), last_nonempty(t)) for _, t in pages]
-
-        # Scan for runs of 3+ identical headers or footers
-        n = len(page_markers)
-        for i in range(n):
-            # Check headers: does pages[i..i+2] all share the same header?
-            if i + 2 < n:
-                h = page_markers[i][0]
-                if h and all(page_markers[j][0] == h for j in range(i, min(i + 3, n))):
-                    # Confirm it runs for at least 3 consecutive pages
-                    run = 1
-                    j = i + 1
-                    while j < n and page_markers[j][0] == h:
-                        run += 1
-                        j += 1
-                    if run >= 3:
-                        headers_to_strip.add(h)
-            if i + 2 < n:
-                f = page_markers[i][1]
-                if f and all(page_markers[j][1] == f for j in range(i, min(i + 3, n))):
-                    run = 1
-                    j = i + 1
-                    while j < n and page_markers[j][1] == f:
-                        run += 1
-                        j += 1
-                    if run >= 3:
-                        footers_to_strip.add(f)
-
-        # Remove headers and footers from pages
-        result = []
-        for num, text in pages:
-            lines = text.splitlines()
-            # Remove first non-empty line if it's a repeated header
-            new_lines = list(lines)
-            for idx, line in enumerate(new_lines):
-                if line.strip() in headers_to_strip:
-                    new_lines[idx] = ""
-                    break
-            # Remove last non-empty line if it's a repeated footer
-            for idx in range(len(new_lines) - 1, -1, -1):
-                if new_lines[idx].strip() in footers_to_strip:
-                    new_lines[idx] = ""
-                    break
-            result.append((num, "\n".join(new_lines)))
+        """Remove first/last lines that repeat on 3+ consecutive pages."""
+        if len(pages) < MIN_REPEAT_PAGES:
+            return list(pages)
+        lines = [text.splitlines() for _, text in pages]
+        drop_first = self._repeated_positions(lines, first=True)
+        drop_last = self._repeated_positions(lines, first=False)
+        result: list[tuple[int, str]] = []
+        for index, (number, _) in enumerate(pages):
+            page_lines = list(lines[index])
+            if index in drop_last:
+                page_lines = self._remove_edge_line(page_lines, first=False)
+            if index in drop_first:
+                page_lines = self._remove_edge_line(page_lines, first=True)
+            result.append((number, "\n".join(page_lines)))
         return result
 
+    def _repeated_positions(self, lines: list[list[str]], first: bool) -> set[int]:
+        """Return page indexes whose first (or last) line repeats on 3+ consecutive pages."""
+        edges = [self._edge_line(page_lines, first) for page_lines in lines]
+        flagged: set[int] = set()
+        start = 0
+        for index in range(1, len(edges) + 1):
+            same = index < len(edges) and edges[index] and edges[index] == edges[start]
+            if not same:
+                if edges[start] and index - start >= MIN_REPEAT_PAGES:
+                    flagged.update(range(start, index))
+                start = index
+        return flagged
+
+    @staticmethod
+    def _edge_line(page_lines: list[str], first: bool) -> str:
+        """Return the first or last non-empty line, stripped."""
+        candidates = [line.strip() for line in page_lines if line.strip()]
+        if not candidates:
+            return ""
+        return candidates[0] if first else candidates[-1]
+
+    @staticmethod
+    def _remove_edge_line(page_lines: list[str], first: bool) -> list[str]:
+        """Remove the first or last non-empty line from a page."""
+        indexes = [i for i, line in enumerate(page_lines) if line.strip()]
+        if not indexes:
+            return page_lines
+        target = indexes[0] if first else indexes[-1]
+        return page_lines[:target] + page_lines[target + 1 :]
+
     def _join_hyphens(self, text: str) -> str:
-        """Join hyphenated line breaks into single words.
+        """Join soft-hyphen and hard-hyphen line breaks into unsplit words."""
+        text = _SOFT_HYPHEN_BREAK.sub("", text)
+        text = text.replace(SOFT_HYPHEN, "")
 
-        - Soft hyphen (U+00AD) + newline: always joined (hyphen removed).
-        - Hard hyphen (U+002D) + newline: joined unless the resulting token is in
-          self._compound_words (in which case the hyphen is preserved and newline removed).
-        """
-        # Soft hyphen + newline → remove both
-        text = re.sub(r"\u00ad\n", "", text)
+        def _join(match: re.Match[str]) -> str:
+            left, right = match.group(1), match.group(2)
+            if f"{left}-{right}".lower() in self._compound_words:
+                return f"{left}-{right}"
+            return f"{left}{right}"
 
-        # Hard hyphen + newline
-        def _replace_hard(m: re.Match[str]) -> str:
-            before = m.group(1)
-            after = m.group(2)
-            joined = before + after
-            compound = before + "-" + after
-            if compound in self._compound_words:
-                # Keep hyphen, remove newline
-                return before + "-" + after
-            return joined
+        return _HARD_HYPHEN_BREAK.sub(_join, text)
 
-        text = re.sub(r"(\S+)-\n(\S+)", _replace_hard, text)
-        return text
+    @staticmethod
+    def _normalise_whitespace(text: str) -> str:
+        """Replace runs of spaces/tabs/NBSP/CR with a single ASCII space."""
+        text = _HORIZONTAL_WS.sub(" ", text)
+        return _SPACE_AROUND_NEWLINE.sub("\n", text)
 
-    def _normalise_whitespace(self, text: str) -> str:
-        """Replace runs of spaces/tabs/NBSP/CR with a single ASCII space.
-
-        Preserves newlines (they are handled by _preserve_paragraphs).
-        """
-        # Replace non-newline whitespace runs with single space
-        text = re.sub(r"[^\S\n]+", " ", text)
-        return text
-
-    def _preserve_paragraphs(self, text: str) -> str:
+    @staticmethod
+    def _preserve_paragraphs(text: str) -> str:
         """Collapse 2+ consecutive newlines to exactly two newlines."""
-        text = re.sub(r"\n{2,}", "\n\n", text)
-        # Strip leading/trailing whitespace per line, but keep structure
-        return text.strip()
+        return _MANY_NEWLINES.sub("\n\n", text)

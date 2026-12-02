@@ -102,9 +102,7 @@ def test_text_native_pdf_no_ocr(
 
     # Replace _ocr_page with a function that raises if called
     def _ocr_must_not_be_called(page: object, page_number: int) -> tuple[str, float]:
-        raise AssertionError(
-            f"_ocr_page was called on page {page_number} but should not have been"
-        )
+        raise AssertionError(f"_ocr_page was called on page {page_number} but should not have been")
 
     monkeypatch.setattr(PDFLoader, "_ocr_page", _ocr_must_not_be_called)
 
@@ -158,3 +156,29 @@ def test_sample_scanned_pdf_exists() -> None:
         "Sample scanned PDF missing from data/samples/. "
         "Run: uv run python scripts/create_samples.py"
     )
+
+
+# ---------------------------------------------------------------------------
+# Gate 1e — real OCR on the scanned contract sample (no mocks)
+# ---------------------------------------------------------------------------
+
+from core.loaders.pdf import find_tesseract  # noqa: E402
+
+KNOWN_WORDS = {
+    1: ["SERVICE", "Nightshade", "invoices"],
+    2: ["automatically", "terminate", "liability"],
+    3: ["Confidentiality", "Non-compete", "jurisdiction"],
+}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_tesseract() is None, reason="Tesseract is not installed")
+def test_real_ocr_reads_known_words() -> None:
+    """The scanned contract has no text layer; real Tesseract must read known words."""
+    sample = Path(__file__).resolve().parents[2] / "data" / "samples" / "sample_scanned.pdf"
+    document = PDFLoader().load(sample)
+    assert [p.ocr_used for p in document.pages] == [True, True, True]
+    for page in document.pages:
+        assert page.confidence > 0.7, page.number
+        for word in KNOWN_WORDS[page.number]:
+            assert word.lower() in page.text.lower(), (page.number, word)

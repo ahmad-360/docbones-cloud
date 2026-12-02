@@ -17,3 +17,15 @@ class LoaderError(DocBonesError):
 
 class StoreError(DocBonesError):
     """Chroma collection unavailable."""
+
+
+class UnknownDocumentError(DocBonesError, ValueError):
+    """The doc_id has not been ingested."""
+
+
+class UnknownTaskError(DocBonesError, ValueError):
+    """The App Pack or task name does not exist."""
+
+
+class LLMOutputError(DocBonesError, ValueError):
+    """The LLM returned output that failed schema validation twice."""

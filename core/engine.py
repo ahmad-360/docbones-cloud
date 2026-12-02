@@ -1,229 +1,283 @@
+"""Engine: orchestrates ingestion, question answering and App Pack tasks.
+
+The engine is domain-agnostic: everything domain-specific comes from App Packs.
+"""
+
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
+import threading
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from core.models import AnswerWithCitations, Citation, Page
-from core.packs import PackConfig
+import core.loaders  # noqa: F401  (registers every loader)
+from core.exceptions import UnknownDocumentError, UnknownTaskError
+from core.llm.client import LLMClient
+from core.models import AnswerWithCitations, Chunk, Citation, Document
+from core.packs import PackConfig, TaskConfig
 from core.processing.chunker import TextChunker
 from core.processing.cleaner import TextCleaner
 from core.rag.retriever import Retriever
 from core.registry import load_any
-from core.store.chroma_store import ChromaStore
+from core.store import VectorStore
 
-IngestionStatus = Literal["pending", "ready", "error"]
+logger = logging.getLogger(__name__)
 
-# Pattern to detect [<anything>, page <int>] in LLM responses
-_CITATION_RE = re.compile(r"\[([^\]]+),\s*page\s+(\d+)\]", re.IGNORECASE)
+IngestionStatus = Literal["pending", "ready", "error", "unknown"]
+NOT_FOUND = "not found in document"
+ASK_K = 10
+_CITATION = re.compile(r"\[\s*([^\],]+?)\s*,\s*page\s+(\d+)\s*\]", re.IGNORECASE)
 
-_ASK_K = 10  # default k for ask()
+ASK_PROMPT = """You answer questions about a document using only the context below.
+Each context passage ends with its source tag [doc_id, page N].
+After every fact you state, copy the source tag of the passage it comes from, e.g. [{doc_id}, page 3].
+If the answer is not in the context, reply exactly: {not_found}
+
+## Context
+{context}
+
+## Question
+{question}
+"""
+
+RETRY_SUFFIX = (
+    "\n\nYour previous answer had no source tag. Answer again and end every sentence "
+    "with its source tag in the form [doc_id, page N]."
+)
 
 
 class Engine:
-    """Central orchestrator for DocBones.
-
-    Coordinates ingestion, retrieval, and task execution.
-    Contains NO domain logic — all domain knowledge lives in App Packs.
-
-    Args:
-        store: ChromaStore instance.
-        retriever: Retriever instance.
-        packs: Mapping of pack name → PackConfig, populated by core.packs.load_packs().
-        cleaner: TextCleaner instance (optional; defaults to a standard one).
-        chunker: TextChunker instance (optional; defaults to a standard one).
-    """
+    """Central orchestrator; holds injected components and no domain logic."""
 
     def __init__(
         self,
-        store: ChromaStore,
+        store: VectorStore,
         retriever: Retriever,
         packs: dict[str, PackConfig],
+        llm: LLMClient | None = None,
         cleaner: TextCleaner | None = None,
         chunker: TextChunker | None = None,
+        metadata_path: Path | None = None,
     ) -> None:
-        self._store = store
-        self._retriever = retriever
-        self._packs = packs
-        self._cleaner = cleaner or TextCleaner()
-        self._chunker = chunker or TextChunker()
-        # In-memory ingestion status: doc_id → status
+        self.store = store
+        self.retriever = retriever
+        self.packs = packs
+        self.llm = llm or LLMClient()
+        self.cleaner = cleaner or TextCleaner()
+        self.chunker = chunker or TextChunker()
         self._status: dict[str, IngestionStatus] = {}
+        self._lock = threading.Lock()
+        self._metadata_path = metadata_path
+        self._documents: dict[str, dict[str, Any]] = self._load_metadata()
 
-    # ------------------------------------------------------------------
-    # Ingestion
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ ingestion
 
-    def ingest(self, path: Path) -> str:
-        """Ingest a file: load → clean → chunk → embed → store.
+    def ingest(self, path: Path, doc_id: str | None = None) -> str:
+        """Load, clean, chunk, embed and store a file; return its doc_id (SHA-256).
 
-        Returns the doc_id immediately if the file is already indexed.
-
-        Args:
-            path: Path to the file to ingest.
-
-        Returns:
-            SHA-256 hex doc_id.
+        A file whose hash is already stored is not processed again.
 
         Raises:
-            FileNotFoundError: If path does not exist.
-            DocumentLoadError: If the file cannot be parsed.
-            StoreError: If the vector store is unavailable.
+            FileNotFoundError, DocumentLoadError, LoaderError, StoreError, ValueError.
         """
-        raw_bytes = path.read_bytes()
-        doc_id = hashlib.sha256(raw_bytes).hexdigest()
-
-        if self._store.exists(doc_id):
+        path = Path(path)
+        doc_id = doc_id or hashlib.sha256(path.read_bytes()).hexdigest()
+        if self.store.exists(doc_id):
+            if doc_id not in self._documents:  # indexed before metadata was saved
+                document = load_any(path)
+                self._remember(document, len(self._chunks_for(document)))
+            self._set_status(doc_id, "ready")
             return doc_id
-
-        self._status[doc_id] = "pending"
+        self._set_status(doc_id, "pending")
         try:
-            doc = load_any(path)
-            page_pairs = [(p.number, p.text) for p in doc.pages]
-            cleaned_pairs = self._cleaner.clean_pages(page_pairs)
-            # Update page texts in-place for chunking
-            cleaned_pages = []
-            for page, (_, cleaned_text) in zip(doc.pages, cleaned_pairs, strict=True):
-                cleaned_pages.append(
-                    Page(
-                        number=page.number,
-                        text=cleaned_text,
-                        ocr_used=page.ocr_used,
-                        confidence=page.confidence,
-                        metadata=page.metadata,
-                    )
-                )
-            chunks = self._chunker.chunk(doc_id, doc.doc_type.value, cleaned_pages)
-            if chunks:
-                self._store.add(chunks)
-            self._status[doc_id] = "ready"
+            document = load_any(path)
+            chunks = self._chunks_for(document)
+            if not chunks:
+                raise ValueError(f"No text could be extracted from {path.name}")
+            self.store.add(chunks)
         except Exception:
-            self._status[doc_id] = "error"
+            self._set_status(doc_id, "error")
             raise
+        self._remember(document, len(chunks))
+        self._set_status(doc_id, "ready")
         return doc_id
 
+    def _chunks_for(self, document: Document) -> list[Chunk]:
+        """Clean every page and chunk the document."""
+        cleaned = self.cleaner.clean_pages([(p.number, p.text) for p in document.pages])
+        pages = [
+            page.model_copy(update={"text": text})
+            for page, (_, text) in zip(document.pages, cleaned, strict=True)
+        ]
+        return self.chunker.chunk(document.id, document.doc_type.value, pages)
+
+    def _remember(self, document: Document, chunk_count: int) -> None:
+        """Keep lightweight document metadata for the API."""
+        ocr_pages = [p for p in document.pages if p.ocr_used]
+        with self._lock:
+            self._documents[document.id] = {
+                "doc_id": document.id,
+                "filename": document.filename,
+                "doc_type": document.doc_type.value,
+                "pages": len(document.pages),
+                "ocr_pages": len(ocr_pages),
+                "min_ocr_confidence": min((p.confidence for p in ocr_pages), default=None),
+                "chunks": chunk_count,
+            }
+            self._save_metadata()
+
+    def _load_metadata(self) -> dict[str, dict[str, Any]]:
+        """Read saved document metadata so it survives restarts (store-only data does)."""
+        if self._metadata_path is None or not self._metadata_path.exists():
+            return {}
+        try:
+            return json.loads(self._metadata_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning("Ignoring unreadable metadata file %s", self._metadata_path)
+            return {}
+
+    def _save_metadata(self) -> None:
+        """Write document metadata next to the vector store (caller holds the lock)."""
+        if self._metadata_path is None:
+            return
+        self._metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        self._metadata_path.write_text(json.dumps(self._documents, indent=1), encoding="utf-8")
+
+    def _set_status(self, doc_id: str, status: IngestionStatus) -> None:
+        with self._lock:
+            self._status[doc_id] = status
+
+    def mark_pending(self, doc_id: str) -> None:
+        """Record that a background ingestion of doc_id has been scheduled."""
+        self._set_status(doc_id, "pending")
+
     def get_status(self, doc_id: str) -> IngestionStatus:
-        """Return current ingestion status for doc_id.
+        """Return the ingestion status of doc_id ("unknown" if never seen)."""
+        with self._lock:
+            status = self._status.get(doc_id)
+        if status:
+            return status
+        return "ready" if self.store.exists(doc_id) else "unknown"
 
-        Returns 'pending' for unknown doc_ids (not yet seen).
-        """
-        return self._status.get(doc_id, "pending")
+    def get_document(self, doc_id: str) -> dict[str, Any] | None:
+        """Return document metadata and status, or None if unknown."""
+        status = self.get_status(doc_id)
+        if status == "unknown":
+            return None
+        with self._lock:
+            info = dict(self._documents.get(doc_id, {"doc_id": doc_id}))
+        info["status"] = status
+        return info
 
-    # ------------------------------------------------------------------
-    # Ask
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ question answering
 
     def ask(self, doc_id: str, question: str) -> AnswerWithCitations:
-        """Answer a free question about an ingested document.
+        """Answer a question with page citations.
 
-        Retrieves relevant chunks, calls the LLM, parses citations.
-        Retries once if no citation pattern is found.
-
-        Args:
-            doc_id: SHA-256 doc_id of the document to query.
-            question: Free-text question.
-
-        Returns:
-            AnswerWithCitations with answer text and citation list.
+        Retries once when the answer has no citation, then returns "not found in document".
 
         Raises:
-            ValueError: If doc_id is not in the vector store.
+            ValueError: If doc_id is not stored.
         """
-        if not self._store.exists(doc_id):
-            raise ValueError(f"Document {doc_id!r} not found in the vector store.")
-
-        chunks = self._retriever.retrieve(question, k=_ASK_K, filter={"doc_id": doc_id})
-        prompt = self._build_ask_prompt(question, chunks)
-
-        from core.llm import client as llm
-
-        answer_text = llm.complete(prompt)
-        citations = self._parse_citations(answer_text)
-
+        self._require_doc(doc_id)
+        chunks = self.retriever.retrieve(question, ASK_K, {"doc_id": doc_id})
+        if not chunks:
+            return AnswerWithCitations(answer=NOT_FOUND, citations=[])
+        prompt = self._build_citation_prompt(doc_id, question, chunks)
+        answer = self.llm.complete(prompt)
+        citations = self._parse_citations(answer, doc_id)
+        if not citations and NOT_FOUND not in answer.lower():
+            answer = self.llm.complete(prompt + RETRY_SUFFIX)
+            citations = self._parse_citations(answer, doc_id)
         if not citations:
-            answer_text = llm.complete(prompt)
-            citations = self._parse_citations(answer_text)
+            return AnswerWithCitations(answer=NOT_FOUND, citations=[])
+        return AnswerWithCitations(answer=answer.strip(), citations=citations)
 
-        if not citations:
-            return AnswerWithCitations(answer="not found in document", citations=[])
-
-        return AnswerWithCitations(answer=answer_text, citations=citations)
-
-    # ------------------------------------------------------------------
-    # run_task
-    # ------------------------------------------------------------------
-
-    def run_task(
-        self,
-        app: str,
-        task: str,
-        doc_id: str,
-        question: str | None = None,
-    ) -> BaseModel:
-        """Run an App Pack task against an ingested document.
-
-        Args:
-            app: App Pack name (matches directory name).
-            task: Task id (as declared in app.yaml).
-            doc_id: SHA-256 doc_id of the document.
-            question: Optional free-text question (substituted into {question} in prompt).
-
-        Returns:
-            Validated Pydantic model instance of the task's output class.
-
-        Raises:
-            ValueError: If app or task name is not registered, or python_check fails.
-            RuntimeError: If the LLM backend raises a hard error.
-        """
-        if app not in self._packs:
-            raise ValueError(f"App pack {app!r} is not registered.")
-        pack = self._packs[app]
-
-        task_config = next((t for t in pack.tasks if t.id == task), None)
-        if task_config is None:
-            raise ValueError(f"Task {task!r} not found in pack {app!r}.")
-
-        chunks = self._retriever.retrieve(
-            question or "",
-            k=task_config.retrieval_k,
-            filter=task_config.retrieval_filter or {"doc_id": doc_id},
+    def _build_citation_prompt(self, doc_id: str, question: str, chunks: list[Chunk]) -> str:
+        """Render the question-answering prompt."""
+        return ASK_PROMPT.format(
+            doc_id=doc_id,
+            not_found=NOT_FOUND,
+            context=self._context(chunks),
+            question=question,
         )
-        context = "\n\n".join(c.text for c in chunks)
-        prompt_template = task_config.prompt_path.read_text(encoding="utf-8")
-        prompt = prompt_template.replace("{context}", context).replace("{question}", question or "")
 
-        from core.llm import client as llm
+    @staticmethod
+    def _parse_citations(text: str, doc_id: str) -> list[Citation]:
+        """Extract unique [<id>, page N] citations from text.
 
-        result = llm.complete_json(prompt, task_config.output_class)
+        Retrieval is filtered to one document, so every citation refers to doc_id even
+        when the model copies the long id imperfectly.
+        """
+        seen: dict[tuple[str, int], Citation] = {}
+        for _, page in _CITATION.findall(text):
+            key = (doc_id, int(page))
+            if key[1] >= 1 and key not in seen:
+                seen[key] = Citation(doc_id=key[0], page=key[1])
+        return list(seen.values())
 
-        if task_config.python_check_fn is not None:
-            task_config.python_check_fn(result)
+    # ------------------------------------------------------------------ App Pack tasks
 
+    def run_task(self, app: str, task: str, doc_id: str, question: str | None = None) -> BaseModel:
+        """Run an App Pack task and return its validated output model.
+
+        Raises:
+            ValueError: Unknown app, task or doc_id, invalid LLM output, or a failing
+                python_check (propagated unchanged).
+        """
+        pack = self.packs.get(app)
+        if pack is None:
+            raise UnknownTaskError(f"Unknown app {app!r}; available: {sorted(self.packs)}")
+        config = pack.task(task)
+        self._require_doc(doc_id)
+        chunks = self.retriever.retrieve(
+            question or f"{pack.description} {config.id.replace('_', ' ')}",
+            config.retrieval_k,
+            self._task_filter(config, doc_id),
+        )
+        prompt = self._render(config, chunks, question)
+        result = self.llm.complete_json(prompt, config.output_class)
+        if config.python_check_fn is not None:
+            config.python_check_fn(result)
         return result
 
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
+    def run_task_response(
+        self, app: str, task: str, doc_id: str, question: str | None = None
+    ) -> dict[str, Any]:
+        """Run a task and wrap the result with the pack's disclaimer (for API/MCP/UI)."""
+        result = self.run_task(app, task, doc_id, question)
+        return {
+            "app": app,
+            "task": task,
+            "doc_id": doc_id,
+            "result": result.model_dump(mode="json"),
+            "disclaimer": self.packs[app].disclaimer,
+        }
 
-    def _build_ask_prompt(self, question: str, chunks: list) -> str:
-        """Build an ask prompt from retrieved chunks and the question."""
-        context = "\n\n".join(c.text for c in chunks)
-        return (
-            "Use only the information in the context below. Do not use outside knowledge.\n"
-            "For every fact you include, cite the page number in brackets, e.g. [doc_id, page 3].\n"
-            "If the information is not present in the context, write 'not found in document'.\n\n"
-            f"## Context\n{context}\n\n"
-            f"## Question\n{question}"
+    @staticmethod
+    def _task_filter(config: TaskConfig, doc_id: str) -> dict[str, Any]:
+        """Combine the task's own filter with the doc_id filter."""
+        return {**(config.retrieval_filter or {}), "doc_id": doc_id}
+
+    def _render(self, config: TaskConfig, chunks: list[Chunk], question: str | None) -> str:
+        """Fill the task prompt's {context} and {question} placeholders."""
+        template = config.prompt_template
+        return template.replace("{context}", self._context(chunks)).replace(
+            "{question}", question or ""
         )
 
-    def _parse_citations(self, text: str) -> list[Citation]:
-        """Extract [doc_id, page N] citation patterns from LLM response text."""
-        citations = []
-        for match in _CITATION_RE.finditer(text):
-            doc_id_part = match.group(1).strip()
-            page_num = int(match.group(2))
-            citations.append(Citation(doc_id=doc_id_part, page=page_num))
-        return citations
+    @staticmethod
+    def _context(chunks: list[Chunk]) -> str:
+        """Join retrieved chunks in page order, each headed by its page number."""
+        ordered = sorted(chunks, key=lambda c: c.page)
+        return "\n\n".join(f"### Passage from page {c.page}\n{c.text}" for c in ordered)
+
+    def _require_doc(self, doc_id: str) -> None:
+        """Raise ValueError if doc_id has not been ingested."""
+        if not self.store.exists(doc_id):
+            raise UnknownDocumentError(f"Unknown doc_id {doc_id!r}")

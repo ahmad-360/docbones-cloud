@@ -1,187 +1,160 @@
-"""DocBones FastAPI application.
+"""DocBones HTTP API.
 
-Endpoints:
-  POST /documents/upload    — Upload a file; ingestion runs in background.
-  GET  /documents/{id}      — Document metadata + ingestion status.
-  POST /documents/{id}/ask  — Free question with citations.
-  POST /{pack}/{doc_id}/{task} — App Pack task routes (auto-registered).
+Run with: ``uv run uvicorn api.main:app --reload``
 """
 
 from __future__ import annotations
 
 import hashlib
-import tempfile
+import logging
 from pathlib import Path
+from typing import Any
 
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from core.engine import Engine, IngestionStatus
-from core.models import Citation
+from core.bootstrap import UPLOAD_DIR, build_engine
+from core.engine import Engine
+from core.exceptions import (
+    DocBonesError,
+    DocumentLoadError,
+    LLMOutputError,
+    LoaderError,
+    StoreError,
+    UnknownDocumentError,
+    UnknownTaskError,
+)
+from core.models import AnswerWithCitations
+from core.packs import register_routes
 
-# ---------------------------------------------------------------------------
-# Request / response models (all Pydantic v2)
-# ---------------------------------------------------------------------------
+logger = logging.getLogger(__name__)
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".csv"}
+ERROR_STATUS: dict[type[Exception], int] = {
+    UnknownDocumentError: 404,
+    UnknownTaskError: 404,
+    LLMOutputError: 502,
+    DocumentLoadError: 422,
+    LoaderError: 422,
+    StoreError: 503,
+}
 
 
 class UploadResponse(BaseModel):
-    """Response from POST /documents/upload."""
+    """Returned when a file is accepted for ingestion."""
 
     doc_id: str
-    status: str = "processing"
-
-
-class DocumentStatusResponse(BaseModel):
-    """Response from GET /documents/{id}."""
-
-    doc_id: str
-    filename: str | None = None
-    doc_type: str | None = None
-    ingestion_status: IngestionStatus
-    page_count: int | None = None
+    status: str
 
 
 class AskRequest(BaseModel):
-    """Request body for POST /documents/{id}/ask."""
+    """A free question about one document."""
 
     question: str = Field(min_length=1, max_length=2000)
 
 
-class AskResponse(BaseModel):
-    """Response from POST /documents/{id}/ask."""
-
-    answer: str
-    citations: list[Citation]
-
-
-# ---------------------------------------------------------------------------
-# App factory
-# ---------------------------------------------------------------------------
-
-_ALLOWED_EXTENSIONS = frozenset({".pdf", ".docx", ".xlsx", ".csv"})
-_MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
-
-
-def create_app(engine: Engine | None = None) -> FastAPI:
-    """Create and configure the FastAPI application.
-
-    Args:
-        engine: Engine instance to use (injected for testing; defaults to
-                production engine built at startup).
-
-    Returns:
-        Configured FastAPI application.
-    """
+def create_app(engine: Engine | None = None, upload_dir: Path = UPLOAD_DIR) -> FastAPI:
+    """Create the FastAPI app; every App Pack task gets its own route."""
+    engine = engine or build_engine()
     app = FastAPI(
         title="DocBones",
         description="The engine is the skeleton. Your app is the costume.",
         version="0.1.0",
     )
-
-    # Per-request document metadata (filename, doc_type, path)
-    _doc_meta: dict[str, dict] = {}
-
-    # Lazy engine initialisation for production
-    _engine_ref: list[Engine] = []
-
-    def get_engine() -> Engine:
-        if engine is not None:
-            return engine
-        if not _engine_ref:
-            from api.app_state import build_engine
-            from core.packs import register_routes
-
-            _engine_ref.append(build_engine())
-            register_routes(_engine_ref[0]._packs, app, _engine_ref[0])
-        return _engine_ref[0]
-
-    # ------------------------------------------------------------------
-    # Routes
-    # ------------------------------------------------------------------
-
-    @app.post("/documents/upload", response_model=UploadResponse, tags=["documents"])
-    async def upload_document(
-        background_tasks: BackgroundTasks,
-        file: UploadFile = File(...),
-    ) -> UploadResponse:
-        """Upload a document for ingestion.
-
-        Ingestion runs in the background. Poll GET /documents/{id} for status.
-        Accepts: PDF, DOCX, XLSX, CSV. Max size: 50 MB.
-        """
-        suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in _ALLOWED_EXTENSIONS:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"Unsupported file type {suffix!r}. "
-                    f"Allowed: {', '.join(sorted(_ALLOWED_EXTENSIONS))}"
-                ),
-            )
-
-        content = await file.read()
-        if len(content) > _MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=422, detail="File exceeds 50 MB limit.")
-
-        doc_id = hashlib.sha256(content).hexdigest()
-        tmp_dir = Path(tempfile.gettempdir()) / "docbones_uploads"
-        tmp_dir.mkdir(exist_ok=True)
-        tmp_path = tmp_dir / f"{doc_id}{suffix}"
-        tmp_path.write_bytes(content)
-
-        _doc_meta[doc_id] = {
-            "filename": file.filename,
-            "doc_type": suffix.lstrip("."),
-            "path": str(tmp_path),
-        }
-
-        def _ingest() -> None:
-            eng = get_engine()
-            try:
-                eng.ingest(tmp_path)
-            except Exception:
-                pass  # Engine.ingest sets status to "error" on failure
-
-        background_tasks.add_task(_ingest)
-        get_engine()._status[doc_id] = "pending"
-
-        return UploadResponse(doc_id=doc_id, status="processing")
-
-    @app.get("/documents/{doc_id}", response_model=DocumentStatusResponse, tags=["documents"])
-    async def get_document(doc_id: str) -> DocumentStatusResponse:
-        """Return metadata and ingestion status for a document."""
-        eng = get_engine()
-        if doc_id not in _doc_meta and doc_id not in eng._status:
-            raise HTTPException(status_code=404, detail=f"Document {doc_id!r} not found.")
-        meta = _doc_meta.get(doc_id, {})
-        return DocumentStatusResponse(
-            doc_id=doc_id,
-            filename=meta.get("filename"),
-            doc_type=meta.get("doc_type"),
-            ingestion_status=eng.get_status(doc_id),
-        )
-
-    @app.post("/documents/{doc_id}/ask", response_model=AskResponse, tags=["documents"])
-    async def ask_document(doc_id: str, body: AskRequest) -> AskResponse:
-        """Ask a free-text question about an ingested document."""
-        eng = get_engine()
-        status = eng.get_status(doc_id)
-        if status in ("pending", "error"):
-            raise HTTPException(
-                status_code=409,
-                detail=f"Document {doc_id!r} is not ready for querying (status: {status}).",
-            )
-        try:
-            result = eng.ask(doc_id, body.question)
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return AskResponse(answer=result.answer, citations=result.citations)
-
+    app.state.engine = engine
+    _add_document_routes(app, engine, upload_dir)
+    register_routes(engine.packs, app, engine)
+    _add_error_handlers(app)
     return app
 
 
-# ---------------------------------------------------------------------------
-# Production entry point
-# ---------------------------------------------------------------------------
+def _add_document_routes(app: FastAPI, engine: Engine, upload_dir: Path) -> None:
+    """Upload, status and question routes shared by every App Pack."""
 
-app = create_app()
+    @app.post("/documents/upload", response_model=UploadResponse, tags=["documents"])
+    async def upload(background: BackgroundTasks, file: UploadFile = File(...)) -> UploadResponse:
+        """Accept a PDF, DOCX, XLSX or CSV file (max 50 MB) and ingest it in the background."""
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                422, f"Unsupported file type {suffix!r}; use {sorted(ALLOWED_EXTENSIONS)}"
+            )
+        data = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(422, "File is larger than 50 MB")
+        if not data:
+            raise HTTPException(422, "File is empty")
+        doc_id = hashlib.sha256(data).hexdigest()
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        path = upload_dir / f"{doc_id[:16]}_{Path(file.filename or 'upload').name}"
+        path.write_bytes(data)
+        engine.mark_pending(doc_id)
+        background.add_task(_ingest_quietly, engine, path, doc_id)
+        return UploadResponse(doc_id=doc_id, status="processing")
+
+    @app.get("/documents/{doc_id}", tags=["documents"])
+    def get_document(doc_id: str) -> dict[str, Any]:
+        """Document metadata and ingestion status (pending, ready or error)."""
+        info = engine.get_document(doc_id)
+        if info is None:
+            raise HTTPException(404, f"Unknown doc_id {doc_id!r}")
+        return info
+
+    @app.post("/documents/{doc_id}/ask", response_model=AnswerWithCitations, tags=["documents"])
+    def ask(doc_id: str, body: AskRequest) -> AnswerWithCitations:
+        """Answer a question about the document, with [doc_id, page N] citations."""
+        _require_ready(engine, doc_id)
+        return engine.ask(doc_id, body.question)
+
+    @app.get("/apps", tags=["documents"])
+    def list_apps() -> list[dict[str, Any]]:
+        """Installed App Packs ("costumes") and their tasks."""
+        return [
+            {"name": p.name, "display_name": p.display_name, "tasks": [t.id for t in p.tasks]}
+            for p in engine.packs.values()
+        ]
+
+
+def _ingest_quietly(engine: Engine, path: Path, doc_id: str) -> None:
+    """Background ingestion; failures are recorded in the status, not raised."""
+    try:
+        engine.ingest(path, doc_id=doc_id)
+    except Exception:
+        logger.exception("Ingestion failed for %s", path)
+
+
+def _require_ready(engine: Engine, doc_id: str) -> None:
+    """Raise 404 for unknown documents and 409 while ingestion is not finished."""
+    status = engine.get_status(doc_id)
+    if status == "unknown":
+        raise HTTPException(404, f"Unknown doc_id {doc_id!r}")
+    if status != "ready":
+        raise HTTPException(409, f"Document {doc_id!r} is {status}")
+
+
+def _add_error_handlers(app: FastAPI) -> None:
+    """Map engine errors to HTTP status codes."""
+
+    @app.exception_handler(DocBonesError)
+    async def docbones_error(_: Request, exc: DocBonesError) -> JSONResponse:
+        status = next((code for cls, code in ERROR_STATUS.items() if isinstance(exc, cls)), 500)
+        return JSONResponse(status_code=status, content={"detail": str(exc)})
+
+    @app.exception_handler(RuntimeError)
+    async def backend_error(_: Request, exc: RuntimeError) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": f"LLM backend error: {exc}"})
+
+
+_app: FastAPI | None = None
+
+
+def __getattr__(name: str) -> Any:
+    """Build ``app`` on first access so importing this module stays cheap (tests)."""
+    global _app
+    if name == "app":
+        if _app is None:
+            _app = create_app()
+        return _app
+    raise AttributeError(name)

@@ -438,7 +438,7 @@ for all tests, and Pydantic v2 for every model.
     - Test `/ask` returns HTTP 409 when status is `pending`
     - _Requirements: 15.1–15.10_
 
-- [ ] 15. Write remaining Phase 2 property tests
+- [x] 15. Write remaining Phase 2 property tests
   - [ ]* 15.1 Write `tests/property/test_sha256_identity.py`
     - **Property 1: SHA-256 identity** — `st.binary(min_size=1, max_size=10*1024*1024)`;
       mock full pipeline; assert `doc_id == hashlib.sha256(raw).hexdigest()`
@@ -477,8 +477,8 @@ for all tests, and Pydantic v2 for every model.
 
 ### Phase 3 — Costumes
 
-- [ ] 17. Implement XLSX and CSV loader
-  - [ ] 17.1 Write `core/loaders/excel.py`
+- [x] 17. Implement XLSX and CSV loader
+  - [x] 17.1 Write `core/loaders/excel.py`
     - Implement `XLSXLoader`: `extensions=[".xlsx"]`; `load(path)` reads each sheet
       with pandas + openpyxl; one `Page` per sheet (1-based number, sheet name as label);
       call `_sheet_to_text(df)` for page text; raise `LoaderError` on file/sheet failure
@@ -491,7 +491,7 @@ for all tests, and Pydantic v2 for every model.
     - Docstrings on all public symbols
     - _Requirements: 5.1–5.9_
 
-  - [ ] 17.2 Write unit tests for `core/loaders/excel.py`
+  - [x] 17.2 Write unit tests for `core/loaders/excel.py`
     - `tests/unit/test_loaders/test_excel.py`
     - Test multi-sheet XLSX produces one `Page` per sheet in workbook order
     - Test CSV produces exactly one `Page` with number=1
@@ -501,26 +501,26 @@ for all tests, and Pydantic v2 for every model.
     - Test corrupt CSV raises `LoaderError` naming the file
     - _Requirements: 5.1–5.9_
 
-- [ ] 18. Complete Legal App Pack
-  - [ ] 18.1 Write `apps/legal/prompts/missing_clauses.md`
+- [x] 18. Complete Legal App Pack
+  - [x] 18.1 Write `apps/legal/prompts/missing_clauses.md`
     - Include `{context}`, instruct model to identify standard legal clauses absent from
       the document, cite page context, say "not found in document" if applicable
     - JSON output block matching `MissingClauseList` schema
     - _Requirements: 14.4_
 
-  - [ ] 18.2 Write `apps/legal/prompts/ask.md`
+  - [x] 18.2 Write `apps/legal/prompts/ask.md`
     - Include `{context}` and `{question}`, instruct model to answer only from context,
       cite page numbers, say "not found in document" if absent
     - JSON output block matching `LegalAnswer` schema
     - _Requirements: 14.4_
 
-  - [ ] 18.3 Update `apps/legal/app.yaml`
+  - [x] 18.3 Update `apps/legal/app.yaml`
     - Add `missing_clauses` task: prompt path, output `MissingClauseList`, `k: 15`
     - Add `ask` task: prompt path, output `LegalAnswer`, `k: 10`
     - _Requirements: 14.1–14.8_
 
-- [ ] 19. Build Academic App Pack
-  - [ ] 19.1 Write `apps/academic/schemas.py`
+- [x] 19. Build Academic App Pack
+  - [x] 19.1 Write `apps/academic/schemas.py`
     - Define `DocumentSummary` model: `title: str`, `abstract: str`, `key_points:
       list[str]`, `source_page: int`
     - Define `QuizQuestion` model: `question: str`, `options: list[str]`,
@@ -532,35 +532,35 @@ for all tests, and Pydantic v2 for every model.
     - Full type hints and docstrings
     - _Requirements: 14.1–14.5 (pack contract)_
 
-  - [ ] 19.2 Write `apps/academic/prompts/summary.md`
+  - [x] 19.2 Write `apps/academic/prompts/summary.md`
     - Include `{context}`, instruct model to summarise using only the context, cite page
       numbers for every key point, use "not found in document" if absent
     - Use a map-reduce phrasing: summarise chunks then synthesise
     - JSON output block matching `DocumentSummary` schema
     - _Requirements: 14.4_
 
-  - [ ] 19.3 Write `apps/academic/prompts/quiz.md`
+  - [x] 19.3 Write `apps/academic/prompts/quiz.md`
     - Include `{context}`, instruct model to generate multiple-choice questions from the
       context only, cite source page, say "not found in document" if content insufficient
     - JSON output block matching `QuizList` schema
     - _Requirements: 14.4_
 
-  - [ ] 19.4 Write `apps/academic/prompts/quiz_check.md`
+  - [x] 19.4 Write `apps/academic/prompts/quiz_check.md`
     - Include `{context}` and `{question}` (the submitted answer), instruct model to
       evaluate correctness using only the context, cite page, say "not found in document"
       if relevant content is absent
     - JSON output block matching `QuizCheckList` schema
     - _Requirements: 14.4_
 
-  - [ ] 19.5 Write `apps/academic/app.yaml`
+  - [x] 19.5 Write `apps/academic/app.yaml`
     - Set `name: academic`, `display_name: "The Grimoire"`, description
     - Define `summary` task: prompt path, output `DocumentSummary`, `k: 20`
     - Define `quiz` task: prompt path, output `QuizList`, `k: 15`
     - Define `quiz_check` task: prompt path, output `QuizCheckList`, `k: 10`
     - _Requirements: 14.1–14.8_
 
-- [ ] 20. Implement MCP server
-  - [ ] 20.1 Write `mcp_server.py`
+- [x] 20. Implement MCP server
+  - [x] 20.1 Write `mcp_server.py`
     - Instantiate `FastMCP`; reuse the same `Engine` instance created at API startup
     - Register `ingest` tool: accepts file path string 1–4096 chars; call
       `engine.ingest`; return `doc_id` or error response on failure
@@ -572,7 +572,7 @@ for all tests, and Pydantic v2 for every model.
     - Docstrings on all tool functions
     - _Requirements: 16.1–16.9_
 
-  - [ ] 20.2 Write unit tests for `mcp_server.py`
+  - [x] 20.2 Write unit tests for `mcp_server.py`
     - `tests/unit/test_mcp_server.py`
     - Mock `Engine`; test `ingest` tool returns `doc_id` on success
     - Test `ingest` tool returns error when file path does not exist
@@ -580,8 +580,8 @@ for all tests, and Pydantic v2 for every model.
     - Test `run_task` tool substitutes empty string for absent `question`
     - _Requirements: 16.1–16.9_
 
-- [ ] 21. Implement Gradio UI
-  - [ ] 21.1 Write `ui_gradio.py`
+- [x] 21. Implement Gradio UI
+  - [x] 21.1 Write `ui_gradio.py`
     - Build Gradio app with dark purple background and orange accent (custom CSS)
     - Upload area accepting PDF/DOCX/XLSX/CSV up to 50 MB with visible format label
     - Call `register_gradio_tabs(packs, engine)` to build one tab per App Pack, one
@@ -593,42 +593,42 @@ for all tests, and Pydantic v2 for every model.
     - Preserve file selection state on upload failure
     - _Requirements: 17.1–17.7_
 
-  - [ ] 21.2 Write unit tests for `ui_gradio.py`
+  - [x] 21.2 Write unit tests for `ui_gradio.py`
     - `tests/unit/test_ui_gradio.py`
     - Test risk-level mapping function maps all three values correctly
     - Test unknown risk level passes through unchanged (no crash)
     - Test `register_gradio_tabs` creates one tab per pack in the loaded packs dict
     - _Requirements: 17.6, 17.7_
 
-- [ ] 22. Implement automation hooks
-  - [ ] 22.1 Write `scripts/validate_pack.py`
+- [x] 22. Implement automation hooks
+  - [x] 22.1 Write `scripts/validate_pack.py`
     - Accept `app.yaml` path as CLI argument
     - Validate required fields, prompt file existence, and schema class importability
     - Print structured error messages identifying the specific missing field/file/class
     - Exit with code 1 on any validation failure, 0 on success
     - _Requirements: 18.1, 18.4_
 
-  - [ ] 22.2 Write `scripts/ingest_smoke.py`
+  - [x] 22.2 Write `scripts/ingest_smoke.py`
     - Accept sample file path as CLI argument
     - Run ingestion pipeline and print chunk count on success
     - Print error message identifying file path and failing step on failure
     - Exit with code 1 on failure, 0 on success
     - _Requirements: 18.3, 18.5_
 
-  - [ ] 22.3 Write `.kiro/hooks/validate_app_yaml.json`
+  - [x] 22.3 Write `.kiro/hooks/validate_app_yaml.json`
     - Trigger: `PostFileSave`, matcher: `apps/.*/app\\.yaml`
     - Action: run `scripts/validate_pack.py` with the saved file path
     - On validation pass: generate/overwrite
       `tests/smoke/test_<name>_smoke.py` with one smoke test per task
     - _Requirements: 18.1, 18.2, 18.4_
 
-  - [ ] 22.4 Write `.kiro/hooks/ingest_sample.json`
+  - [x] 22.4 Write `.kiro/hooks/ingest_sample.json`
     - Trigger: `PostFileCreate`, matcher: `data/samples/.*`
     - Action: run `scripts/ingest_smoke.py` with the created file path within 60 s
     - _Requirements: 18.3, 18.5_
 
-- [ ] 23. Phase 3 integration gate
-  - [ ] 23.1 Write `tests/integration/test_gate3.py`
+- [x] 23. Phase 3 integration gate
+  - [x] 23.1 Write `tests/integration/test_gate3.py`
     - For each of `clauses`, `missing_clauses`, `ask` (Legal) and `summary`, `quiz`,
       `quiz_check` (Academic): call via FastAPI route, MCP tool, and Gradio UI adapter
     - Assert every response conforms to its declared Pydantic output schema
@@ -639,24 +639,24 @@ for all tests, and Pydantic v2 for every model.
 
 ### Phase 4 — Delivery
 
-- [ ] 24. Add documentation and sample data
-  - [ ] 24.1 Write `README.md`
+- [x] 24. Add documentation and sample data
+  - [x] 24.1 Write `README.md`
     - Install in 3 commands using `uv`
     - Start server command
     - "Build your own costume in 5 steps" section referencing App Pack conventions
     - List out-of-scope items as "next steps"
     - _Requirements: 19.8_
 
-  - [ ] 24.2 Write `MIT LICENSE`
+  - [x] 24.2 Write `MIT LICENSE`
     - Standard MIT license text with correct year and project name
     - _Requirements: 19.8_
 
-  - [ ] 24.3 Add `data/samples/` files
+  - [x] 24.3 Add `data/samples/` files
     - Add one sample PDF (text-native), one DOCX, one XLSX (multi-sheet), one CSV
     - Each file must be non-trivial (at least 2 pages / 5 rows of real content)
     - _Requirements: 19.8_
 
-- [ ] 25. Write remaining property tests
+- [x] 25. Write remaining property tests
   - [ ]* 25.1 Write `tests/property/test_run_task_type.py`
     - **Property 6: `run_task` type correctness** — mocked pack + LLM; assert returned
       object is `isinstance` of the class declared in `TaskConfig.output_class`
@@ -682,8 +682,8 @@ for all tests, and Pydantic v2 for every model.
       `retrieve`-annotated text ends with `[<doc_id>, page <N>]` or `unknown` variant
     - **Validates: Requirements 11.4**
 
-- [ ] 26. Phase 4 integration gate
-  - [ ] 26.1 Write `tests/integration/test_gate4.py`
+- [x] 26. Phase 4 integration gate
+  - [x] 26.1 Write `tests/integration/test_gate4.py`
     - Ingest one sample of each format (PDF, DOCX, XLSX, CSV); assert each succeeds and
       produces ≥ 1 retrievable chunk
     - For every task across all loaded App Packs: call via FastAPI route, assert
@@ -691,6 +691,24 @@ for all tests, and Pydantic v2 for every model.
     - _Requirements: 19.6, 19.7_
 
 ---
+
+## Implementation notes (Phases 2-4)
+
+Phase 1 was implemented task by task in Kiro. Phases 2-4 were implemented from this same
+spec with Claude Code after the Kiro credits ran out. Deviations from the design:
+
+- The Gate 1 sample (one digit per page) produced empty text with real Tesseract; it was
+  replaced by a 3-page scanned contract, and `test_gate1.py` gained a real-OCR test.
+- `LLMClient` wraps the backend (injectable for tests); module-level `complete` /
+  `complete_json` remain. Ollama uses structured outputs (`format` = JSON schema).
+- `run_task` always adds `{"doc_id": ...}` to the retrieval filter so a task never reads
+  another document.
+- Typed errors `UnknownDocumentError`, `UnknownTaskError`, `LLMOutputError` subclass both
+  `DocBonesError` and `ValueError`, so the API maps them to 404/404/502.
+- `register_gradio_tabs` lives in `ui_gradio.py` (keeps Gradio out of `core/`).
+- Hooks are `.kiro/hooks/*.kiro.hook` files that ask the agent to run
+  `scripts/validate_pack.py` and `scripts/ingest_smoke.py`.
+- Optional property tests (`*`) were not written.
 
 ## Notes
 

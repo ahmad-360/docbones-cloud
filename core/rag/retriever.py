@@ -1,132 +1,80 @@
-"""Retriever: top-k*4 candidate fetch followed by MMR re-ranking with citation annotation.
-
-Each returned chunk's text is suffixed with ``" [<doc_id>, page <N>]"`` so that
-downstream LLM calls can cite sources without additional post-processing.
-"""
+"""Retriever: top-k*4 candidate fetch, MMR re-ranking, citation annotation."""
 
 from __future__ import annotations
 
-import numpy as np
+import math
+from typing import Any
 
 from core.models import Chunk
-from core.store.chroma_store import ChromaStore
+from core.store import VectorStore
+
+CANDIDATE_FACTOR = 4
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    """Cosine similarity of two vectors."""
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return dot / norm if norm else 0.0
 
 
 class Retriever:
-    """Retrieve relevant chunks using top-k*4 fetch followed by MMR re-ranking.
+    """Retrieve relevant chunks and tag each with a ``[doc_id, page N]`` citation."""
 
-    Each returned chunk's text is annotated with a ``[doc_id, page N]`` citation suffix.
-
-    Args:
-        store: ChromaStore instance (needed for search_with_embeddings).
-    """
-
-    def __init__(self, store: ChromaStore) -> None:
+    def __init__(self, store: VectorStore) -> None:
         self._store = store
 
-    def retrieve(
-        self,
-        query: str,
-        k: int,
-        filter: dict | None = None,
-    ) -> list[Chunk]:
-        """Retrieve top-k chunks by MMR, each annotated with citation suffix.
+    def retrieve(self, query: str, k: int, filter: dict[str, Any] | None = None) -> list[Chunk]:
+        """Fetch up to k*4 candidates, re-rank with MMR, and return the top k annotated.
 
         Args:
-            query: Free-text search query.
-            k: Number of chunks to return (1–50).
-            filter: Optional metadata filter passed to the store.
+            query: Search query.
+            k: Number of chunks to return.
+            filter: Metadata filter passed unchanged to the store.
 
         Returns:
-            Up to k annotated Chunks.
+            At most k chunks (fewer if fewer are stored), each with a citation suffix.
         """
-        candidate_k = min(k * 4, 200)
-        candidates_with_vecs = self._store.search_with_embeddings(query, candidate_k, filter)
-        if not candidates_with_vecs:
-            return []
-
-        query_embedding = self._store._embedder.embed_query(query)
-        candidates = [c for c, _ in candidates_with_vecs]
-        embeddings = [v for _, v in candidates_with_vecs]
-
-        ranked = self._mmr(candidates, embeddings, query_embedding, k)
-        return [self._annotate(chunk) for chunk in ranked]
+        query_vector, pairs = self._store.search_with_vectors(query, k * CANDIDATE_FACTOR, filter)
+        if query_vector is None or any(vector is None for _, vector in pairs):
+            selected = [chunk for chunk, _ in pairs[:k]]
+        else:
+            selected = self._mmr(pairs, query_vector, k)  # type: ignore[arg-type]
+        return [self._annotate(chunk) for chunk in selected]
 
     def _mmr(
         self,
-        candidates: list[Chunk],
-        embeddings: list[list[float]],
+        candidates: list[tuple[Chunk, list[float]]],
         query_embedding: list[float],
         k: int,
         lambda_: float = 0.5,
     ) -> list[Chunk]:
-        """Maximal Marginal Relevance re-ranking.
-
-        Iteratively select the chunk that maximises:
-            lambda_ * cosine_sim(chunk, query) - (1 - lambda_) * max_cosine_sim(chunk, selected)
-
-        Args:
-            candidates: Candidate chunks from the store.
-            embeddings: Corresponding embedding vectors.
-            query_embedding: Query vector.
-            k: Number of results to return.
-            lambda_: Balance between relevance (1.0) and diversity (0.0).
-
-        Returns:
-            Up to k re-ranked Chunks.
-        """
-        if not candidates:
-            return []
-
-        q = np.array(query_embedding, dtype=np.float32)
-        vecs = np.array(embeddings, dtype=np.float32)
-
-        # Cosine similarity to query (vectors are already normalised)
-        query_sims = (vecs @ q).tolist()
-
-        selected_indices: list[int] = []
-        remaining = list(range(len(candidates)))
-
-        for _ in range(min(k, len(candidates))):
-            if not remaining:
-                break
-            if not selected_indices:
-                # Pick the most relevant first
-                best = max(remaining, key=lambda i: query_sims[i])
-            else:
-                selected_vecs = vecs[selected_indices]
-                # For each remaining candidate, compute max similarity to already-selected
-                mmr_scores = []
-                for i in remaining:
-                    rel = query_sims[i]
-                    red = float(np.max(vecs[i] @ selected_vecs.T))
-                    mmr_scores.append(lambda_ * rel - (1 - lambda_) * red)
-                best = remaining[int(np.argmax(mmr_scores))]
-            selected_indices.append(best)
+        """Maximal Marginal Relevance: balance relevance (lambda_=1) and diversity (0)."""
+        remaining = list(candidates)
+        selected: list[tuple[Chunk, list[float]]] = []
+        while remaining and len(selected) < k:
+            best = max(
+                remaining, key=lambda c: self._mmr_score(c, selected, query_embedding, lambda_)
+            )
+            selected.append(best)
             remaining.remove(best)
+        return [chunk for chunk, _ in selected]
 
-        return [candidates[i] for i in selected_indices]
+    @staticmethod
+    def _mmr_score(
+        candidate: tuple[Chunk, list[float]],
+        selected: list[tuple[Chunk, list[float]]],
+        query_embedding: list[float],
+        lambda_: float,
+    ) -> float:
+        """MMR score of one candidate given the already selected chunks."""
+        relevance = _cosine(candidate[1], query_embedding)
+        redundancy = max((_cosine(candidate[1], s[1]) for s in selected), default=0.0)
+        return lambda_ * relevance - (1 - lambda_) * redundancy
 
-    def _annotate(self, chunk: Chunk) -> Chunk:
-        """Return a copy of chunk with citation suffix appended to text.
-
-        The suffix format is: `` [<doc_id>, page <N>]``.
-        Missing metadata values are replaced with ``"unknown"``.
-
-        Args:
-            chunk: Original chunk.
-
-        Returns:
-            New Chunk instance with annotated text.
-        """
-        doc_id = chunk.metadata.get("doc_id", "unknown") or "unknown"
-        page = chunk.metadata.get("page", "unknown") or "unknown"
-        suffix = f" [{doc_id}, page {page}]"
-        new_meta = dict(chunk.metadata)
-        return Chunk(
-            id=chunk.id,
-            doc_id=chunk.doc_id,
-            page=chunk.page,
-            text=chunk.text + suffix,
-            metadata=new_meta,
-        )
+    @staticmethod
+    def _annotate(chunk: Chunk) -> Chunk:
+        """Return a copy of chunk with ``[<doc_id>, page <N>]`` appended to its text."""
+        doc_id = chunk.metadata.get("doc_id") or "unknown"
+        page = chunk.metadata.get("page") or "unknown"
+        return chunk.model_copy(update={"text": f"{chunk.text} [{doc_id}, page {page}]"})

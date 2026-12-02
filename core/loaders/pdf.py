@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import shutil
 from pathlib import Path
 
 import fitz  # PyMuPDF
@@ -21,6 +23,29 @@ from core.registry import BaseLoader, register_loader
 OCR_CHAR_THRESHOLD: int = 50  # pages with fewer stripped chars trigger OCR
 OCR_DPI: int = 300
 OCR_LANGS: str = "fra+eng"
+WINDOWS_TESSERACT: Path = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+
+
+def find_tesseract() -> str | None:
+    """Return the Tesseract executable to use, or None if it cannot be found.
+
+    Order: the ``TESSERACT_CMD`` env var, the ``tesseract`` binary on PATH, then the
+    default Windows install location.
+    """
+    explicit = os.environ.get("TESSERACT_CMD")
+    if explicit:
+        return explicit
+    on_path = shutil.which("tesseract")
+    if on_path:
+        return on_path
+    if WINDOWS_TESSERACT.exists():
+        return str(WINDOWS_TESSERACT)
+    return None
+
+
+_TESSERACT = find_tesseract()
+if _TESSERACT:
+    pytesseract.pytesseract.tesseract_cmd = _TESSERACT
 
 
 @register_loader

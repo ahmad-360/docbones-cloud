@@ -32,20 +32,9 @@ dependencies = [
 dev = [
     "pytest",
     "pytest-asyncio",
-    "pytest-mock",
     "hypothesis",
     "httpx",
-    "ruff>=0.17.6",
-]
-
-[dependency-groups]
-dev = [
-    "pytest",
-    "pytest-asyncio",
-    "pytest-mock",
-    "hypothesis",
-    "httpx",
-    "ruff>=0.17.6",
+    "ruff",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -57,6 +46,8 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "N"]
+# Line length is enforced by `ruff format`; long string literals are allowed.
+ignore = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["core", "api"]
@@ -64,7 +55,4 @@ known-first-party = ["core", "api"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
-markers = [
-    "integration: end-to-end tests requiring real infrastructure (Ollama, embedder)",
-]
+markers = ["integration: uses real external tools such as Tesseract"]

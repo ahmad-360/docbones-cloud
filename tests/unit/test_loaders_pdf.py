@@ -60,9 +60,7 @@ def loader() -> PDFLoader:
 
 
 class TestBasicLoading:
-    def test_one_page_text_rich_produces_one_page(
-        self, tmp_path: Path, loader: PDFLoader
-    ) -> None:
+    def test_one_page_text_rich_produces_one_page(self, tmp_path: Path, loader: PDFLoader) -> None:
         text = make_rich_text(OCR_CHAR_THRESHOLD)
         path = make_text_pdf(tmp_path, [text])
         doc = loader.load(path)
@@ -105,9 +103,7 @@ class TestBasicLoading:
         doc = loader.load(path)
         assert doc.filename == path.name
 
-    def test_document_id_is_sha256_of_raw_bytes(
-        self, tmp_path: Path, loader: PDFLoader
-    ) -> None:
+    def test_document_id_is_sha256_of_raw_bytes(self, tmp_path: Path, loader: PDFLoader) -> None:
         text = make_rich_text(OCR_CHAR_THRESHOLD)
         path = make_text_pdf(tmp_path, [text])
         expected_id = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -216,9 +212,7 @@ class TestOCRPathResults:
 
 
 class TestErrorHandling:
-    def test_nonexistent_file_raises_load_error(
-        self, tmp_path: Path, loader: PDFLoader
-    ) -> None:
+    def test_nonexistent_file_raises_load_error(self, tmp_path: Path, loader: PDFLoader) -> None:
         """Loading a path that doesn't exist raises DocumentLoadError or FileNotFoundError.
 
         The loader calls path.read_bytes() before fitz.open(), so the OS
@@ -304,7 +298,5 @@ class TestNeedsOCR:
         # The loader strips before measuring, so "   " + 49 chars is still < 50
         assert loader._needs_ocr("   " + "a" * 49) is True
 
-    def test_50_chars_padded_with_whitespace_does_not_need_ocr(
-        self, loader: PDFLoader
-    ) -> None:
+    def test_50_chars_padded_with_whitespace_does_not_need_ocr(self, loader: PDFLoader) -> None:
         assert loader._needs_ocr("   " + "a" * 50) is False

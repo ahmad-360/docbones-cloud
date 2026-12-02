@@ -1,83 +1,66 @@
-"""Text embedder using intfloat/multilingual-e5-base via sentence-transformers.
+"""Multilingual embeddings with intfloat/multilingual-e5-base.
 
-The sentence-transformers model is loaded at most once per process (module-level
-singleton). Chunk texts are prefixed with ``"passage: "`` and query strings with
-``"query: "`` as required by the e5 model family. Embeddings are L2-normalised.
+E5 models expect a ``"passage: "`` prefix on indexed text and a ``"query: "`` prefix on
+search queries; both are added here so callers never have to know.
 """
 
 from __future__ import annotations
 
+import os
+from typing import Any
+
 from core.models import Chunk
 
-# Module-level singleton — loaded at most once per process
-_MODEL: SentenceTransformer | None = None  # noqa: F821
+_MODEL_CACHE: dict[str, Any] = {}
 
-MODEL_NAME = "intfloat/multilingual-e5-base"
-VECTOR_DIM = 768
-PASSAGE_PREFIX = "passage: "
-QUERY_PREFIX = "query: "
+
+def _load_model(name: str) -> Any:
+    """Load a sentence-transformers model at most once per process."""
+    if name not in _MODEL_CACHE:
+        try:
+            from sentence_transformers import SentenceTransformer
+
+            _MODEL_CACHE[name] = SentenceTransformer(name)
+        except Exception as exc:
+            raise RuntimeError(f"Cannot load embeddings model {name!r}: {exc}") from exc
+    return _MODEL_CACHE[name]
 
 
 class TextEmbedder:
-    """Produce 768-dimensional embeddings using intfloat/multilingual-e5-base.
+    """Produce 768-dimensional normalised embeddings."""
 
-    The sentence-transformers model is loaded once per process (module-level
-    singleton). Chunk texts are prefixed with ``"passage: "`` and query strings
-    with ``"query: "`` as required by the e5 model family.
-    Embeddings are L2-normalised (``normalize_embeddings=True``).
-    """
+    MODEL_NAME: str = "intfloat/multilingual-e5-base"
+    VECTOR_DIM: int = 768
 
-    def __init__(self) -> None:
-        """Load the model (no-op if already loaded). Raises RuntimeError on failure."""
-        global _MODEL
-        if _MODEL is None:
-            try:
-                from sentence_transformers import SentenceTransformer
-
-                _MODEL = SentenceTransformer(MODEL_NAME)
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Failed to load sentence-transformers model {MODEL_NAME!r}: {exc}"
-                ) from exc
-        self._model = _MODEL
+    def __init__(self, model_name: str | None = None) -> None:
+        self.model_name = model_name or os.environ.get("EMBEDDINGS_MODEL") or self.MODEL_NAME
+        self._model = _load_model(self.model_name)
 
     def embed(self, chunks: list[Chunk]) -> list[tuple[Chunk, list[float]]]:
-        """Embed chunks using the e5 passage prefix.
+        """Embed chunks as passages.
 
         Args:
-            chunks: Chunks whose text will be embedded.
+            chunks: Chunks to embed.
 
         Returns:
-            List of (chunk, embedding_vector) pairs in input order.
-            Each embedding is a list of 768 floats (L2-normalised).
+            (chunk, vector) pairs in input order.
 
         Raises:
-            ValueError: If any chunk has empty or whitespace-only text.
+            ValueError: If any chunk text is empty or whitespace.
         """
         for chunk in chunks:
-            if not chunk.text or not chunk.text.strip():
-                raise ValueError(f"Chunk {chunk.id!r} has empty text; cannot embed.")
-
-        texts = [PASSAGE_PREFIX + c.text for c in chunks]
-        vectors = self._model.encode(
-            texts,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
-        return [(chunk, vec.tolist()) for chunk, vec in zip(chunks, vectors, strict=True)]
+            if not chunk.text.strip():
+                raise ValueError(f"Chunk {chunk.id} has empty text")
+        vectors = self.embed_texts([f"passage: {c.text}" for c in chunks])
+        return list(zip(chunks, vectors, strict=True))
 
     def embed_query(self, query: str) -> list[float]:
-        """Embed a query string using the e5 query prefix.
+        """Embed a search query."""
+        return self.embed_texts([f"query: {query}"])[0]
 
-        Args:
-            query: Free-text query.
-
-        Returns:
-            L2-normalised embedding vector of length 768.
-        """
-        vec = self._model.encode(
-            [QUERY_PREFIX + query],
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
-        return vec[0].tolist()
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """Embed raw strings (prefixes must already be applied)."""
+        if not texts:
+            return []
+        vectors = self._model.encode(texts, normalize_embeddings=True)
+        return [list(map(float, v)) for v in vectors]

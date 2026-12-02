@@ -1,44 +1,23 @@
-# Clause Extraction — The Crypt Keeper
+# Clause detection
 
-You are a legal document analyser. Use ONLY the information in the context below.
-Do NOT use outside knowledge. For every fact you include, cite the page number in
-brackets, e.g. [doc_id, page 3]. If information is not present in the context,
-write "not found in document".
+You are a careful contract reviewer. Use only the context below. Do not use outside knowledge.
+Each passage ends with a source tag like [doc_id, page N]; N is the page number of that passage.
+
+Find every clause of these types: termination, liability, confidentiality, non_compete,
+payment_terms, renewal, jurisdiction, indemnity. Use "other" only for clauses that matter for
+risk but fit none of these types.
+
+For each clause:
+- quote its text (shorten very long clauses with "..."),
+- set source_page to the N of the passage it comes from,
+- set risk_level:
+  - high: unlimited liability, automatic renewal without an easy opt-out, termination that only
+    one party can use, unlimited indemnity, very long or worldwide non-compete;
+  - medium: unusual or one-sided terms that are still limited (late fees, short notice periods);
+  - low: standard, balanced wording;
+- explain the risk level in one sentence.
+
+Do not invent clauses. If the context contains no clause, return an empty list.
 
 ## Context
 {context}
-
-## Task
-Extract every legal clause from the above context. Look specifically for:
-- **Termination**: conditions and notice periods for ending the agreement
-- **Liability**: limitations, caps, or exclusions of liability
-- **Confidentiality**: obligations to keep information secret
-- **Non-compete**: restrictions on competing activities
-- **Payment terms**: amounts, schedules, penalties
-- **Renewal**: automatic or manual renewal conditions
-- **Jurisdiction**: governing law and dispute resolution venue
-- **Indemnity**: indemnification obligations between parties
-
-For each clause found, assess the risk level:
-- **high**: unlimited liability, automatic renewal with no opt-out, one-sided termination rights
-- **medium**: capped liability, opt-out renewal, mutual termination with notice
-- **low**: standard balanced clauses, reasonable limitations, mutual obligations
-
-## Output
-Return ONLY a valid JSON object (no markdown, no explanation) matching this schema:
-
-```json
-{
-  "clauses": [
-    {
-      "clause_type": "termination",
-      "text": "Either party may terminate with 30 days written notice [doc_id, page 5].",
-      "source_page": 5,
-      "risk_level": "low",
-      "explanation": "Mutual termination right with reasonable notice period."
-    }
-  ]
-}
-```
-
-Informational only. Not legal advice.

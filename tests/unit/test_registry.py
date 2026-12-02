@@ -76,17 +76,13 @@ def clean_registry() -> Generator[None, None, None]:
 
 
 class TestRegisterLoader:
-    def test_register_succeeds_and_appears_in_get_registry(
-        self, clean_registry: None
-    ) -> None:
+    def test_register_succeeds_and_appears_in_get_registry(self, clean_registry: None) -> None:
         register_loader(FakeLoader)
         reg = get_registry()
         assert ".fake" in reg
         assert reg[".fake"] is FakeLoader
 
-    def test_re_registering_same_class_does_not_raise(
-        self, clean_registry: None
-    ) -> None:
+    def test_re_registering_same_class_does_not_raise(self, clean_registry: None) -> None:
         register_loader(FakeLoader)
         # Applying the decorator again with the same class must be idempotent.
         register_loader(FakeLoader)  # should not raise
@@ -125,9 +121,7 @@ class TestLoadAny:
         with pytest.raises(FileNotFoundError):
             load_any(missing)
 
-    def test_dispatches_by_extension(
-        self, tmp_path: Path, clean_registry: None
-    ) -> None:
+    def test_dispatches_by_extension(self, tmp_path: Path, clean_registry: None) -> None:
         register_loader(FakeLoader)
         fake_file = tmp_path / "sample.fake"
         fake_file.write_bytes(b"content")
