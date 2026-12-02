@@ -9,23 +9,24 @@ description = "The engine is the skeleton. Your app is the costume."
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
-    "pymupdf",
+    # Document parsing
+    "pymupdf<2",
     "pytesseract",
     "Pillow",
     "python-docx",
     "pandas",
     "openpyxl",
-    "sentence-transformers",
-    "chromadb",
-    "boto3",
-    "ollama",
+    # API / serving
     "fastapi",
     "uvicorn[standard]",
     "fastmcp",
     "gradio",
+    # Data / config
     "pydantic>=2.0",
     "pyyaml",
     "python-dotenv",
+    # HTTP client (Gemini API calls)
+    "httpx",
 ]
 
 [project.optional-dependencies]

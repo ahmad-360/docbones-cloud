@@ -12,11 +12,13 @@ from core.engine import Engine
 from core.packs import load_packs
 from core.processing.embedder import TextEmbedder
 from core.rag.retriever import Retriever
-from core.store.chroma_store import ChromaStore
+from core.store.memory_store import MemoryStore
 
 
 def build_engine(apps_dir: Path | None = None) -> Engine:
     """Construct and return the production Engine with all dependencies wired.
+
+    Uses an in-memory vector store (ephemeral, no local disk required).
 
     Args:
         apps_dir: Override for the apps directory (defaults to CWD/apps).
@@ -25,7 +27,7 @@ def build_engine(apps_dir: Path | None = None) -> Engine:
         Fully configured Engine instance.
     """
     embedder = TextEmbedder()
-    store = ChromaStore(embedder=embedder)
+    store = MemoryStore(embedder=embedder)
     retriever = Retriever(store=store)
     packs = load_packs(apps_dir)
     return Engine(store=store, retriever=retriever, packs=packs)

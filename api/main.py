@@ -64,10 +64,20 @@ def create_app(engine: Engine | None = None, upload_dir: Path = UPLOAD_DIR) -> F
         version="0.1.0",
     )
     app.state.engine = engine
+    _add_health_route(app)
     _add_document_routes(app, engine, upload_dir)
     register_routes(engine.packs, app, engine)
     _add_error_handlers(app)
     return app
+
+
+def _add_health_route(app: FastAPI) -> None:
+    """Liveness / readiness probe used by cloud platforms."""
+
+    @app.get("/health", tags=["meta"])
+    def health() -> dict[str, str]:
+        """Return 200 OK when the server is ready to handle requests."""
+        return {"status": "ok"}
 
 
 def _add_document_routes(app: FastAPI, engine: Engine, upload_dir: Path) -> None:

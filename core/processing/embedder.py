@@ -1,66 +1,133 @@
-"""Multilingual embeddings with intfloat/multilingual-e5-base.
+"""Multilingual embeddings via the Gemini Embedding API.
 
-E5 models expect a ``"passage: "`` prefix on indexed text and a ``"query: "`` prefix on
-search queries; both are added here so callers never have to know.
+Uses ``models/text-embedding-004`` (768-dimensional) with the ``RETRIEVAL_DOCUMENT``
+task type for indexed passages and ``RETRIEVAL_QUERY`` for search queries.
+
+The heavy ``sentence-transformers`` / ``torch`` stack is gone; this module only needs
+``httpx`` (already a core dependency).
 """
 
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
+
+import httpx
 
 from core.models import Chunk
 
-_MODEL_CACHE: dict[str, Any] = {}
+GEMINI_EMBED_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models"
+    "/{model}:batchEmbedContents"
+)
+DEFAULT_EMBED_MODEL = "text-embedding-004"
+VECTOR_DIM = 768
+_BATCH_SIZE = 100  # Gemini batch embed limit
+_TIMEOUT_S = 60.0
 
 
-def _load_model(name: str) -> Any:
-    """Load a sentence-transformers model at most once per process."""
-    if name not in _MODEL_CACHE:
+def _api_key() -> str:
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY is not set; embeddings are unavailable")
+    return key
+
+
+def _embed_batch(texts: list[str], task_type: str, model: str) -> list[list[float]]:
+    """Call Gemini batchEmbedContents for a single batch; retry once on 429/503."""
+    url = GEMINI_EMBED_URL.format(model=model)
+    body: dict[str, Any] = {
+        "requests": [
+            {"model": f"models/{model}", "content": {"parts": [{"text": t}]}, "taskType": task_type}
+            for t in texts
+        ]
+    }
+    headers = {
+        "x-goog-api-key": _api_key(),
+        "Content-Type": "application/json",
+    }
+    for attempt in range(3):
         try:
-            from sentence_transformers import SentenceTransformer
-
-            _MODEL_CACHE[name] = SentenceTransformer(name)
+            resp = httpx.post(url, json=body, headers=headers, timeout=_TIMEOUT_S)
+            if resp.status_code in (429, 503) and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            resp.raise_for_status()
+            data = resp.json()
+            return [emb["values"] for emb in data["embeddings"]]
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(
+                f"Gemini embed: HTTP {exc.response.status_code}: {exc.response.text[:300]}"
+            ) from exc
         except Exception as exc:
-            raise RuntimeError(f"Cannot load embeddings model {name!r}: {exc}") from exc
-    return _MODEL_CACHE[name]
+            raise RuntimeError(f"Gemini embed: {exc}") from exc
+    raise RuntimeError("Gemini embed: exceeded retry attempts")
 
 
 class TextEmbedder:
-    """Produce 768-dimensional normalised embeddings."""
+    """Produce 768-dimensional embeddings using the Gemini Embedding API.
 
-    MODEL_NAME: str = "intfloat/multilingual-e5-base"
-    VECTOR_DIM: int = 768
+    Args:
+        model_name: Override the model (defaults to ``EMBEDDINGS_MODEL`` env var or
+            ``text-embedding-004``).
+    """
+
+    VECTOR_DIM: int = VECTOR_DIM
 
     def __init__(self, model_name: str | None = None) -> None:
-        self.model_name = model_name or os.environ.get("EMBEDDINGS_MODEL") or self.MODEL_NAME
-        self._model = _load_model(self.model_name)
+        self.model_name: str = (
+            model_name
+            or os.environ.get("EMBEDDINGS_MODEL", DEFAULT_EMBED_MODEL)
+        )
 
     def embed(self, chunks: list[Chunk]) -> list[tuple[Chunk, list[float]]]:
-        """Embed chunks as passages.
+        """Embed chunks as retrieval documents.
 
         Args:
-            chunks: Chunks to embed.
+            chunks: Chunks to embed. All must have non-empty text.
 
         Returns:
             (chunk, vector) pairs in input order.
 
         Raises:
-            ValueError: If any chunk text is empty or whitespace.
+            ValueError: If any chunk has empty text.
+            RuntimeError: On Gemini API failure.
         """
         for chunk in chunks:
             if not chunk.text.strip():
                 raise ValueError(f"Chunk {chunk.id} has empty text")
-        vectors = self.embed_texts([f"passage: {c.text}" for c in chunks])
+        vectors = self._embed_many([c.text for c in chunks], "RETRIEVAL_DOCUMENT")
         return list(zip(chunks, vectors, strict=True))
 
     def embed_query(self, query: str) -> list[float]:
-        """Embed a search query."""
-        return self.embed_texts([f"query: {query}"])[0]
+        """Embed a search query.
+
+        Args:
+            query: The search string.
+
+        Returns:
+            768-dimensional float vector.
+        """
+        return self._embed_many([query or " "], "RETRIEVAL_QUERY")[0]
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """Embed raw strings (prefixes must already be applied)."""
+        """Embed raw strings with no task-type prefix (generic use).
+
+        Args:
+            texts: Strings to embed.
+
+        Returns:
+            One 768-dimensional vector per string.
+        """
         if not texts:
             return []
-        vectors = self._model.encode(texts, normalize_embeddings=True)
-        return [list(map(float, v)) for v in vectors]
+        return self._embed_many(texts, "RETRIEVAL_DOCUMENT")
+
+    def _embed_many(self, texts: list[str], task_type: str) -> list[list[float]]:
+        """Embed an arbitrary number of texts in batches of _BATCH_SIZE."""
+        result: list[list[float]] = []
+        for i in range(0, len(texts), _BATCH_SIZE):
+            batch = texts[i : i + _BATCH_SIZE]
+            result.extend(_embed_batch(batch, task_type, self.model_name))
+        return result

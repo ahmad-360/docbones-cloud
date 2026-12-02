@@ -8,5 +8,6 @@ __pycache__/
 # Virtual environment
 .venv/
 
-# Chroma vector store data
+# Local data
 .chroma/
+*.db

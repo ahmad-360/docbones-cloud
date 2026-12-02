@@ -1,0 +1,41 @@
+# Version control
+.git
+.gitignore
+
+# Python caches and build artefacts
+__pycache__
+*.py[cod]
+*.pyo
+.ruff_cache
+.pytest_cache
+*.egg-info
+dist/
+build/
+
+# Virtual environments
+.venv
+venv
+env
+
+# Local secrets — NEVER bake into the image
+.env
+
+# Local vector store data (ephemeral in-memory store is used in production)
+.chroma/
+
+# Local data / uploads (ephemeral /tmp is used in production)
+data/
+
+# IDE / editor files
+.vscode
+.idea
+*.swp
+*.swo
+
+# OS artefacts
+.DS_Store
+Thumbs.db
+
+# Docker itself
+Dockerfile
+.dockerignore
